@@ -11,7 +11,7 @@ REQ defines what the software must do and leaves implementation details open. It
 
 ### 2. DATA — Data Schema
 
-DATA defines the system's database schema and stateful domain models based on REQ. It specifies fields, types, relationships, constraints, and states, along with supported operations, their ownership, state transitions, and effects on related models ensuring consistent behavior across the system. Database schemas, along with all defined operations, are stored under data/, while domain models and their behavior are documented alongside them.
+DATA defines the system's database schema and stateful domain models based on REQ. It specifies fields, types, relationships, constraints, and states, along with supported operations, their ownership, state transitions, and effects on related models, ensuring consistent behavior across the system. Database schemas, along with all defined operations, are stored under data/, while domain models and their behavior are documented alongside them.
 
 ### 3. ARCH — Architecture
 
@@ -49,20 +49,20 @@ Before using ATLAS, just build. Vibe code freely and let your app evolve to disc
 
 ### X. EVAL — Evaluation
 
-EVAL is validating the deployed application in experimental and production environments. Through regression, stress, performance, and security testing, it analyzes real-world user behavior, including errors, navigation friction, confusing workflows, and underused features. These findings reveal technical weaknesses, usability issues, and unmet requirements, providing evidence for targeted improvements and further iterations of ATLAS.
+EVAL validates the deployed application in experimental and production environments. Through regression, stress, performance, and security testing, it analyzes real-world user behavior, including errors, navigation friction, confusing workflows, and underused features. These findings reveal technical weaknesses, usability issues, and unmet requirements, providing evidence for targeted improvements and further iterations of ATLAS.
 
 ## Structure: Composable Prompts
 
-Each agent lives in its own folder under `agents/`. Its `manifest.md` is the single source of truth for assembling its prompt, and its `assets/` folder holds any supporting files it needs. A manifest uses `+extension` commands to include reusable slices of behavior and context. Each extension lives in `extensions/` as its own `.md` prompt fragment, so shared instructions are written once and injected wherever needed instead of being duplicated across agent prompts. When the manifest is resolved into the generated `AGENTS.md` instructions, the accumulated `sense.md` lessons are injected along with the selected extensions. Thus, we have one assembled .md file per agent.
+Each agent lives in its own folder under `agents/`. Its `manifest.md` is the single source of truth for assembling its prompt, and its `assets/` folder holds any supporting files it needs. A manifest uses `+fragment` commands to include reusable slices of behavior and context. Each fragment lives in `fragments/` as its own `.md` file, so shared instructions are written once and injected wherever needed instead of being duplicated across agent prompts. When the manifest is resolved into the generated `AGENTS.md` instructions, the accumulated `sense.md` lessons are injected along with the selected fragments. Thus, we have one assembled .md file per agent.
 
 ```text
 agents/
-  <agent>/       # ATLAS layers are agents, but using numbered prefixes for visibility.
+  <agent>/       # ATLAS layers are agents; use numbered prefixes for visibility.
     assets/
     AGENTS.md
     manifest.md
     sense.md
 
 fragments/
-  <extension>.md
+  <fragment>.md
 ```
