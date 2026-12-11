@@ -1,6 +1,8 @@
 """Behavioral tests for fragment compilation; all output stays in temp directories."""
 
 import json
+from datetime import date
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +23,10 @@ class CompilerTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.repository = Path(self.temporary.name)
         (self.repository / "fragments").mkdir()
+        calendar = patch("atlas.date")
+        self.calendar = calendar.start()
+        self.addCleanup(calendar.stop)
+        self.calendar.today.return_value = date(2026, 12, 11)
 
     def fragment(self, name, content, *, description="Compile a test workflow."):
         if description is not None:
@@ -37,6 +43,11 @@ class CompilerTests(unittest.TestCase):
     @staticmethod
     def body(result):
         return result.split("\n---\n\n", 1)[1]
+
+    @staticmethod
+    def version(result):
+        line = next(line for line in result.splitlines() if line.startswith("  version: "))
+        return json.loads(line.removeprefix("  version: "))
 
     def test_recursive_imports_resolve_relative_paths_and_optional_extension(self):
         self.fragment("root.md", "# Root\n+[one](nested/one)\n")
@@ -83,15 +94,16 @@ class CompilerTests(unittest.TestCase):
         result = self.compile()
         description = next(line.removeprefix("description: ") for line in result.splitlines() if line.startswith("description: "))
         self.assertEqual(json.loads(description), 'Use "quoted" workflows across two lines.')
-        self.assertIn('  author: "author"\n  version: "v1.2"\n', result)
+        self.assertIn('  author: "author"\n  version: "2026.12.0"\n', result)
         self.assertEqual(self.body(result), "# Root\n\nRoot body.\n\n## Child\n\n### Section: Keep this\nChild body.\n")
         self.assertNotIn("Remove this summary", result)
 
-    def test_source_metadata_preserves_version_and_yaml_escaping(self):
+    def test_source_metadata_preserves_author_and_yaml_escaping(self):
         self.fragment("source.md", '# Source\n\nowner/v2 — Use paths like C:\\repo: "safely".\n\nBody.\n', description=None)
         result = self.compile("source")
         self.assertTrue(result.startswith('---\nname: "source"\n'))
-        self.assertIn('  version: "v2"', result)
+        self.assertIn('  author: "owner"', result)
+        self.assertEqual(self.version(result), "2026.12.0")
         description = next(line.removeprefix("description: ") for line in result.splitlines() if line.startswith("description: "))
         self.assertEqual(json.loads(description), 'Use paths like C:\\repo: "safely".')
         self.assertTrue((self.repository / "skills" / "source" / "SKILL.md").is_file())
@@ -170,6 +182,7 @@ class CompilerTests(unittest.TestCase):
                 self.compile()
         self.assertEqual(destination.read_bytes(), original)
         self.assertEqual(list(destination.parent.iterdir()), [destination])
+        self.assertEqual(self.version(self.compile()), "2026.12.1")
 
     def test_actual_workflow_is_deterministic_and_sources_are_unchanged(self):
         shutil.copytree(REPOSITORY / "fragments", self.repository / "fragments", dirs_exist_ok=True)
@@ -203,7 +216,14 @@ class CompilerTests(unittest.TestCase):
         self.fragment("root.md", "# Root\n\nowner/v1 — Run the test workflow.\n\nBody.\n", description=None)
         result = subprocess.run([sys.executable, str(cli), "compile", "root"], cwd=cli.parent, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.repository / "skills" / "root" / "SKILL.md").is_file())
+        self.assertTrue(result.stdout.startswith("Compiled "))
+        destination = self.repository / "skills" / "root" / "SKILL.md"
+        self.assertTrue(destination.is_file())
+        before = destination.stat().st_mtime_ns
+        repeated = subprocess.run([sys.executable, str(cli), "compile", "root"], cwd=cli.parent, capture_output=True, text=True)
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertTrue(repeated.stdout.startswith("Unchanged "))
+        self.assertEqual(destination.stat().st_mtime_ns, before)
         failure = subprocess.run([sys.executable, str(cli), "compile", "missing"], cwd=cli.parent, capture_output=True, text=True)
         self.assertEqual(failure.returncode, 1)
         self.assertIn("missing.md", failure.stderr)
@@ -260,6 +280,98 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("unrecognized arguments", result.stderr)
         self.assertFalse((self.repository / "skills").exists())
+
+    def test_unchanged_build_preserves_bytes_and_timestamp_across_months(self):
+        self.fragment("root.md", "# Root\nBody.\n")
+        destination = compile_skill(self.repository, "root")
+        original = destination.read_bytes()
+        os.utime(destination, ns=(1_000_000_000, 1_000_000_000))
+        modified = destination.stat().st_mtime_ns
+        self.calendar.today.return_value = date(2027, 1, 1)
+        with patch("atlas.os.replace") as replace:
+            self.assertEqual(compile_skill(self.repository, "root"), destination)
+            replace.assert_not_called()
+        self.assertEqual(destination.read_bytes(), original)
+        self.assertEqual(destination.stat().st_mtime_ns, modified)
+
+    def test_root_body_and_metadata_changes_increment_patch(self):
+        for expected, body, description in (
+            ("2026.12.0", "Original body.", "Original description."),
+            ("2026.12.1", "Changed body.", "Original description."),
+            ("2026.12.2", "Changed body.", "Changed description."),
+            ("2026.12.3", "Changed body.", "Changed description. #git"),
+        ):
+            with self.subTest(version=expected):
+                self.fragment("root.md", f"# Root\n{body}\n", description=description)
+                self.assertEqual(self.version(self.compile()), expected)
+                self.assertEqual(self.version(self.compile()), expected)
+
+    def test_transitive_fragment_changes_update_only_dependent_skills(self):
+        self.fragment("root.md", "# Root\n+[one](one)\n")
+        self.fragment("one.md", "# One\n+[leaf](leaf)\n")
+        self.fragment("leaf.md", "# Leaf\nOriginal body.\n")
+        self.fragment("unrelated.md", "# Unrelated\nIndependent body.\n")
+        self.assertEqual(self.version(self.compile()), "2026.12.0")
+        self.assertEqual(self.version(self.compile("unrelated")), "2026.12.0")
+        self.fragment("leaf.md", "# Leaf\nChanged body.\n")
+        changed = self.compile()
+        self.assertIn("Changed body.", self.body(changed))
+        self.assertEqual(self.version(changed), "2026.12.1")
+        self.assertEqual(self.version(self.compile("unrelated")), "2026.12.0")
+
+    def test_changed_build_resets_patch_in_new_month_and_year(self):
+        self.fragment("root.md", "# Root\nOriginal body.\n")
+        self.assertEqual(self.version(self.compile()), "2026.12.0")
+        self.fragment("root.md", "# Root\nFirst change.\n")
+        self.assertEqual(self.version(self.compile()), "2026.12.1")
+        self.calendar.today.return_value = date(2027, 1, 1)
+        self.fragment("root.md", "# Root\nSecond change.\n")
+        self.assertEqual(self.version(self.compile()), "2027.01.0")
+        self.calendar.today.return_value = date(2027, 1, 2)
+        self.fragment("root.md", "# Root\nThird change.\n")
+        self.assertEqual(self.version(self.compile()), "2027.01.1")
+        self.calendar.today.return_value = date(2027, 2, 1)
+        self.fragment("root.md", "# Root\nFourth change.\n")
+        self.assertEqual(self.version(self.compile()), "2027.02.0")
+
+    def test_existing_version_is_ignored_for_comparison_but_used_for_increment(self):
+        self.fragment("root.md", "# Root\nOriginal body.\n")
+        destination = compile_skill(self.repository, "root")
+        content = destination.read_text(encoding="utf-8").replace('  version: "2026.12.0"', '  version: "2026.12.9"')
+        destination.write_text(content, encoding="utf-8")
+        with patch("atlas.os.replace") as replace:
+            self.assertEqual(self.version(self.compile()), "2026.12.9")
+            replace.assert_not_called()
+        self.fragment("root.md", "# Root\nChanged body.\n")
+        self.assertEqual(self.version(self.compile()), "2026.12.10")
+
+    def test_source_versions_alone_do_not_change_skill(self):
+        root = self.fragment("root.md", "# Root\n+[child](child)\n")
+        child = self.fragment("child.md", "# Child\nBody.\n")
+        original = self.compile()
+        for path in (root, child):
+            path.write_text(path.read_text(encoding="utf-8").replace("fixture/v1 —", "fixture/v99 —"), encoding="utf-8")
+        with patch("atlas.os.replace") as replace:
+            self.assertEqual(self.compile(), original)
+            replace.assert_not_called()
+
+    def test_body_version_fields_are_compared(self):
+        self.fragment("root.md", '# Root\n```yaml\nmetadata:\n  version: "body one"\n```\n')
+        self.assertEqual(self.version(self.compile()), "2026.12.0")
+        self.fragment("root.md", '# Root\n```yaml\nmetadata:\n  version: "body two"\n```\n')
+        changed = self.compile()
+        self.assertIn('  version: "body two"', self.body(changed))
+        self.assertEqual(self.version(changed), "2026.12.1")
+
+    def test_line_ending_differences_do_not_trigger_writes(self):
+        self.fragment("root.md", "# Root\nBody.\n")
+        destination = compile_skill(self.repository, "root")
+        crlf = destination.read_bytes().replace(b"\n", b"\r\n")
+        destination.write_bytes(crlf)
+        with patch("atlas.os.replace") as replace:
+            compile_skill(self.repository, "root")
+            replace.assert_not_called()
+        self.assertEqual(destination.read_bytes(), crlf)
 
 
 if __name__ == "__main__":

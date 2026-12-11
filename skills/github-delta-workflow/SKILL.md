@@ -3,7 +3,7 @@ name: "github-delta-workflow"
 description: "Using isolated delta branches and intermediate commits, then squash merge into `main` after confirmation and clean up the branches. Does not based on Intent, Pull Request or GitHub Issue. Use when planning, creating, reviewing, or managing Git changes in a repository."
 metadata:
   author: "jbeshrt"
-  version: "v1.0"
+  version: "2026.12.0"
   tags: "git github version-control"
 ---
 

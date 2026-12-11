@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import date
 from graphlib import TopologicalSorter
 import json
 import os
@@ -211,11 +212,36 @@ class _Compiler:
         return "\n".join(expand(root)) + "\n"
 
 
-def compile_skill(
+def _without_skill_version(content: str) -> tuple[str, str | None]:
+    """Remove only metadata.version from compiler-generated YAML frontmatter."""
+    lines = content.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return content, None
+    in_metadata = False
+    for index, line in enumerate(lines[1:], 1):
+        if line.strip() == "---":
+            break
+        if line.strip() and not line.startswith((" ", "\t")):
+            in_metadata = line.strip() == "metadata:"
+        elif in_metadata and line.startswith("  version:"):
+            version = line.partition(":")[2].strip()
+            if len(version) >= 2 and version[0] == version[-1] and version[0] in ('"', "'"):
+                version = version[1:-1]
+            return "".join(lines[:index] + lines[index + 1:]), version
+    return content, None
+
+
+def _next_skill_version(previous: str | None) -> str:
+    period = date.today().strftime("%Y.%m")
+    match = re.fullmatch(r"([0-9]{4}\.(?:0[1-9]|1[0-2]))\.(0|[1-9][0-9]*)", previous or "")
+    patch_number = int(match[2]) + 1 if match and match[1] == period else 0
+    return f"{period}.{patch_number}"
+
+
+def _compile_skill(
     repository: Path,
     fragment: str,
-) -> Path:
-    """Compile one root fragment; preserve existing output if compilation fails."""
+) -> tuple[Path, bool]:
     repository = repository.resolve()
     compiler = _Compiler(repository)
     root = compiler.load(fragment)
@@ -238,16 +264,26 @@ def compile_skill(
         raise CompileError("Description must be finished text of at most 1024 characters without angle brackets")
 
     frontmatter = ["---", f"name: {json.dumps(name)}", f"description: {json.dumps(description, ensure_ascii=False)}"]
-    if metadata:
-        frontmatter.append("metadata:")
-        frontmatter.extend(
-            f"  {key}: {json.dumps(metadata[key], ensure_ascii=False)}"
-            for key in ("author", "version", "tags") if key in metadata
-        )
-    content = "\n".join(frontmatter + ["---", "", compiler.render(root)])
+    frontmatter.extend(["metadata:", f"  author: {json.dumps(metadata['author'], ensure_ascii=False)}"])
+    version_index = len(frontmatter)
+    if "tags" in metadata:
+        frontmatter.append(f"  tags: {json.dumps(metadata['tags'], ensure_ascii=False)}")
+    body = compiler.render(root)
+    content = "\n".join(frontmatter + ["---", "", body])
     destination = repository / "skills" / name / "SKILL.md"
     if not destination.resolve().is_relative_to(repository / "skills"):
         raise CompileError("Skill output must stay inside the repository's skills/ directory")
+    try:
+        existing = destination.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        previous_version = None
+    else:
+        comparable, previous_version = _without_skill_version(existing)
+        if comparable == content:
+            return destination, False
+    version = _next_skill_version(previous_version)
+    frontmatter.insert(version_index, f"  version: {json.dumps(version)}")
+    content = "\n".join(frontmatter + ["---", "", body])
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
@@ -261,7 +297,12 @@ def compile_skill(
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return destination
+    return destination, True
+
+
+def compile_skill(repository: Path, fragment: str) -> Path:
+    """Compile a skill, updating its CalVer only when the generated content changes."""
+    return _compile_skill(repository, fragment)[0]
 
 
 def main() -> None:
@@ -271,13 +312,13 @@ def main() -> None:
     compile_parser.add_argument("fragment", help="Fragment name or relative .md path under fragments/")
     arguments = parser.parse_args()
     try:
-        destination = compile_skill(
+        destination, changed = _compile_skill(
             Path(__file__).resolve().parent.parent,
             arguments.fragment,
         )
     except (CompileError, OSError, UnicodeError) as error:
         parser.exit(1, f"atlas: error: {error}\n")
-    print(f"Compiled {destination}")
+    print(f"{'Compiled' if changed else 'Unchanged'} {destination}")
 
 
 if __name__ == "__main__":
