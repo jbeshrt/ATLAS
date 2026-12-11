@@ -16,7 +16,7 @@ Intermediate commits are checkpoints during development that will be squashed be
 
 Use an optional body to explain motivation, relevant context, or implementation decisions when the intermediate commit message alone is not sufficient. Avoid repeating the subject.
 
-## Common Action Verbs
+## Intermediate Commit Common Action Verbs
 
 - Add: introduce something new
 - Fix: correct incorrect behavior
@@ -30,7 +30,7 @@ Use an optional body to explain motivation, relevant context, or implementation 
 - Restore: bring back previous functionality
 - Standardize: make inconsistent code follow one convention
 
-## Examples
+## Intermediate Commit Examples
 
 - Add username settings
 - Fix expired session restoration
