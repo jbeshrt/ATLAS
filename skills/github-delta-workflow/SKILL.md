@@ -1,9 +1,9 @@
 ---
 name: "github-delta-workflow"
-description: "Using isolated delta branches and intermediate commits, then squash merge into `main` after confirmation and clean up the branches. Does not based on Intent, Pull Request or GitHub Issue. Use when planning, creating, reviewing, or managing Git changes in a repository."
+description: "Uses isolated delta branches and intermediate commits, then squash merges into main after confirmation and cleans up the branches. Does not rely on Intents, Pull Requests, or GitHub Issues. Use when planning, creating, reviewing, or managing Git changes in a repository."
 metadata:
   author: "jbeshrt"
-  version: "2026.12.1"
+  version: "2026.12.2"
   tags: "git github version-control"
 ---
 

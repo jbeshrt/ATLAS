@@ -1,7 +1,6 @@
 # GitHub Delta Workflow: PR-Less GitHub Workflow
 
-jbeshrt/v1.0 — Using isolated delta branches and intermediate commits, then squash
-merge into `main` after confirmation and clean up the branches. Does not based on Intent, Pull Request or GitHub Issue. Use when planning, creating, reviewing, or managing Git changes in a repository. #git #github #version-control
+jbeshrt/v1.0 — Uses isolated delta branches and intermediate commits, then squash merges into main after confirmation and cleans up the branches. Does not rely on Intents, Pull Requests, or GitHub Issues. Use when planning, creating, reviewing, or managing Git changes in a repository. #git #github #version-control
 
 A delta branch represents the draft transition from one final product state to another, with intermediate commits recording the changes along the way.
 
