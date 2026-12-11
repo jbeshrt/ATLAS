@@ -78,7 +78,7 @@ class RegistryTests(unittest.TestCase):
         before = self.snapshot()
         self.calendar.today.return_value = date(2027, 1, 1)
         self.assertEqual(sync_skills(self.repository), ["Unchanged skills/one/SKILL.md"])
-        with patch("cli.atlas._write_skill") as write, patch("cli.atlas.shutil.rmtree") as remove:
+        with patch("cli.atlas._write_output") as write, patch("cli.atlas.shutil.rmtree") as remove:
             check_skills(self.repository)
             write.assert_not_called()
             remove.assert_not_called()
@@ -111,7 +111,7 @@ class RegistryTests(unittest.TestCase):
         extra.mkdir()
         (extra / "asset.txt").write_text("Remove entire folder on sync.")
         before = self.snapshot()
-        with patch("cli.atlas._write_skill") as write, patch("cli.atlas.shutil.rmtree") as remove:
+        with patch("cli.atlas._write_output") as write, patch("cli.atlas.shutil.rmtree") as remove:
             with self.assertRaises(CompileError) as caught:
                 check_skills(self.repository)
             write.assert_not_called()

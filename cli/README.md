@@ -1,13 +1,13 @@
 # ATLAS CLI
 
-ATLAS CLI compiles reusable Markdown fragments into self-contained agent skills. It resolves fragment imports, manages generated skill versions, and keeps the skills in `skills/` aligned with the registry in `skills/skills.md`. Requires Python 3.10+; no packages to install.
+ATLAS CLI compiles reusable Markdown fragments into self-contained agent skills and root agent instructions. It resolves fragment imports, manages generated skill versions, and keeps the skills in `skills/` aligned with the registry in `skills/skills.md`. Requires Python 3.10+; no packages to install.
 
 ```sh
 python cli/atlas.py sync
 python cli/atlas.py check
 ```
 
-`sync` compiles every listed fragment and removes entire generated skill directories absent from the registry. It preserves `skills/skills.md` and the source fragments. All sources are validated and outputs prepared before any writes or cleanup. Each changed file is replaced atomically; the complete batch is not a filesystem transaction. Links and Windows junctions in `skills/` are rejected, and unexpected files directly under `skills/` must be removed or relocated manually.
+`sync` compiles every listed fragment and the optional root manifest, and removes entire generated skill directories absent from the registry. It preserves `skills/skills.md` and the source fragments. All sources are validated and outputs prepared before any writes or cleanup. Each changed file is replaced atomically; the complete batch is not a filesystem transaction. Links and Windows junctions in `skills/` are rejected, and unexpected files directly under `skills/` must be removed or relocated manually.
 
 `check` never writes repository files. It fails for invalid registry entries or sources, stale output, missing skills, invalid CalVer metadata, and unlisted skill directories. It reports mismatches together and exits with status 1. Valid existing skill versions and line-ending differences do not make unchanged output stale.
 
@@ -18,6 +18,20 @@ python cli/atlas.py compile github-delta-workflow
 ```
 
 The command generates `skills/github-delta-workflow/SKILL.md`. Fragment paths are relative to the repository, so an absolute path to `atlas.py` also works from another directory.
+
+## Root agent instructions
+
+When `manifest.md` exists in the repository root, `sync` also compiles it into root `AGENTS.md`. To compile only the manifest:
+
+```sh
+python cli/atlas.py compile manifest.md
+```
+
+Manifest imports use the same `+[label](target)` syntax as fragments. Targets in the manifest resolve under `fragments/`; for example, `+[workflow](github-delta-workflow.md)` includes `fragments/github-delta-workflow.md`. Imports within those fragments still resolve relative to the importing fragment. Shared fragments, heading nesting, and fenced examples follow the same rules as skill compilation.
+
+`AGENTS.md` contains plain Markdown without frontmatter, author, tags, or generated version metadata. Opening metadata paragraphs are optional and removed from the manifest and imported fragments. Unchanged output retains its bytes and timestamp, including when only source metadata or line endings differ.
+
+When a manifest exists, `check` also fails if `AGENTS.md` is missing or stale, so the existing CI check verifies both skills and root instructions. Update the manifest or fragments and run `sync` instead of editing the generated instructions. Invalid sources prevent synchronization from writing outputs or removing skill folders. If no root manifest exists, manifest compilation is skipped and an existing `AGENTS.md` is left untouched.
 
 ## Skill metadata
 
