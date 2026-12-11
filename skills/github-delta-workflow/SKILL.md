@@ -3,7 +3,7 @@ name: "github-delta-workflow"
 description: "Using isolated delta branches and intermediate commits, then squash merge into `main` after confirmation and clean up the branches. Does not based on Intent, Pull Request or GitHub Issue. Use when planning, creating, reviewing, or managing Git changes in a repository."
 metadata:
   author: "jbeshrt"
-  version: "2026.12.0"
+  version: "2026.12.1"
   tags: "git github version-control"
 ---
 
@@ -98,9 +98,10 @@ Clients must use the cursor returned by the previous response.
 
 ## Git Principles
 
-1. Keep `main` as the only permanent branch.
-2. Never force-push, hard-reset, or clean untracked files.
-3. After a working branch's changes are merged into `main`, delete the branch locally and remotely.
+- Keep `main` as the only permanent branch.
+- Never force-push, hard-reset, or clean untracked files.
+- After a working branch's changes are merged into `main`, delete the branch locally and remotely.
+- If user ask for a undo, dont use `git revert` if the commit(s) are last commits of a non-`main` branch, use `git reset` instead. otherwise, always use `git revert`.
 
 ## Change Types
 
