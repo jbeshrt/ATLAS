@@ -1,12 +1,25 @@
 # ATLAS CLI
 
-Requires Python 3.10+; no packages to install.
+ATLAS CLI compiles reusable Markdown fragments into self-contained agent skills. It resolves fragment imports, manages generated skill versions, and keeps the skills in `skills/` aligned with the registry in `skills/skills.md`. Requires Python 3.10+; no packages to install.
+
+```sh
+python cli/atlas.py sync
+python cli/atlas.py check
+```
+
+`sync` compiles every listed fragment and removes entire generated skill directories absent from the registry. It preserves `skills/skills.md` and the source fragments. All sources are validated and outputs prepared before any writes or cleanup. Each changed file is replaced atomically; the complete batch is not a filesystem transaction. Links and Windows junctions in `skills/` are rejected, and unexpected files directly under `skills/` must be removed or relocated manually.
+
+`check` never writes repository files. It fails for invalid registry entries or sources, stale output, missing skills, invalid CalVer metadata, and unlisted skill directories. It reports mismatches together and exits with status 1. Valid existing skill versions and line-ending differences do not make unchanged output stale.
+
+`compile <fragment>` is available for individual builds, but a generated skill must be listed in the registry to pass verification.
 
 ```sh
 python cli/atlas.py compile github-delta-workflow
 ```
 
-The first command generates `skills/github-delta-workflow/SKILL.md`. Run it again after editing fragments to regenerate the skill. Fragment paths are relative to the repository, so an absolute path to `atlas.py` also works from another directory.
+The command generates `skills/github-delta-workflow/SKILL.md`. Fragment paths are relative to the repository, so an absolute path to `atlas.py` also works from another directory.
+
+## Skill metadata
 
 The skill name comes from the fragment filename. Its description and author come from the root's opening `author/version — description` paragraph (wrapped lines are joined). There are no name or description override options; the root must provide its metadata paragraph. The source fragment's version is independent of the generated skill's version. Names use lowercase letters, digits, and single separating hyphens, up to 64 characters.
 
@@ -37,5 +50,5 @@ Missing files, circular imports, paths outside `fragments/`, invalid metadata, a
 ## Tests
 
 ```sh
-python -B -m unittest discover -s cli -p "test_*.py" -v
+python -B -m unittest discover -s cli/tests -p "test_*.py" -v
 ```

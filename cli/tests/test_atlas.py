@@ -11,10 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from atlas import CompileError, compile_skill
+from cli.atlas import CompileError, compile_skill
 
 
-REPOSITORY = Path(__file__).resolve().parent.parent
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class CompilerTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class CompilerTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.repository = Path(self.temporary.name)
         (self.repository / "fragments").mkdir()
-        calendar = patch("atlas.date")
+        calendar = patch("cli.atlas.date")
         self.calendar = calendar.start()
         self.addCleanup(calendar.stop)
         self.calendar.today.return_value = date(2026, 12, 11)
@@ -177,7 +177,7 @@ class CompilerTests(unittest.TestCase):
         destination = compile_skill(self.repository, "root")
         original = destination.read_bytes()
         self.fragment("root.md", "# Root\nChanged body.\n")
-        with patch("atlas.os.replace", side_effect=OSError("Cannot replace output")):
+        with patch("cli.atlas.os.replace", side_effect=OSError("Cannot replace output")):
             with self.assertRaisesRegex(OSError, "Cannot replace"):
                 self.compile()
         self.assertEqual(destination.read_bytes(), original)
@@ -288,7 +288,7 @@ class CompilerTests(unittest.TestCase):
         os.utime(destination, ns=(1_000_000_000, 1_000_000_000))
         modified = destination.stat().st_mtime_ns
         self.calendar.today.return_value = date(2027, 1, 1)
-        with patch("atlas.os.replace") as replace:
+        with patch("cli.atlas.os.replace") as replace:
             self.assertEqual(compile_skill(self.repository, "root"), destination)
             replace.assert_not_called()
         self.assertEqual(destination.read_bytes(), original)
@@ -339,7 +339,7 @@ class CompilerTests(unittest.TestCase):
         destination = compile_skill(self.repository, "root")
         content = destination.read_text(encoding="utf-8").replace('  version: "2026.12.0"', '  version: "2026.12.9"')
         destination.write_text(content, encoding="utf-8")
-        with patch("atlas.os.replace") as replace:
+        with patch("cli.atlas.os.replace") as replace:
             self.assertEqual(self.version(self.compile()), "2026.12.9")
             replace.assert_not_called()
         self.fragment("root.md", "# Root\nChanged body.\n")
@@ -351,7 +351,7 @@ class CompilerTests(unittest.TestCase):
         original = self.compile()
         for path in (root, child):
             path.write_text(path.read_text(encoding="utf-8").replace("fixture/v1 —", "fixture/v99 —"), encoding="utf-8")
-        with patch("atlas.os.replace") as replace:
+        with patch("cli.atlas.os.replace") as replace:
             self.assertEqual(self.compile(), original)
             replace.assert_not_called()
 
@@ -368,7 +368,7 @@ class CompilerTests(unittest.TestCase):
         destination = compile_skill(self.repository, "root")
         crlf = destination.read_bytes().replace(b"\n", b"\r\n")
         destination.write_bytes(crlf)
-        with patch("atlas.os.replace") as replace:
+        with patch("cli.atlas.os.replace") as replace:
             compile_skill(self.repository, "root")
             replace.assert_not_called()
         self.assertEqual(destination.read_bytes(), crlf)

@@ -1,0 +1,276 @@
+"""Registry synchronization and read-only verification in disposable repositories."""
+
+from datetime import date
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cli.atlas import CompileError, check_skills, sync_skills
+
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+class RegistryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repository = Path(temporary.name) / "repo"
+        self.skills = self.repository / "skills"
+        self.skills.mkdir(parents=True)
+        (self.repository / "fragments").mkdir()
+        calendar = patch("cli.atlas.date")
+        self.calendar = calendar.start()
+        self.addCleanup(calendar.stop)
+        self.calendar.today.return_value = date(2026, 12, 11)
+
+    def registry(self, *names):
+        path = self.skills / "skills.md"
+        path.write_text("# SKILLS\n\nIntroductory prose.\n\n" + "".join(f"- {name}\n" for name in names), encoding="utf-8")
+        return path
+
+    def fragment(self, name, body="Body."):
+        path = self.repository / "fragments" / f"{name}.md"
+        path.write_text(f"# {name}\n\nowner/v1 — Compile a test skill.\n\n{body}\n", encoding="utf-8")
+        return path
+
+    def snapshot(self):
+        return {
+            path.relative_to(self.repository).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in self.repository.rglob("*") if path.is_file()
+        }
+
+    def test_sync_adds_and_removes_skills_but_keeps_registry_and_fragments(self):
+        self.registry("one")
+        one = self.fragment("one")
+        self.fragment("two")
+        self.assertIn("Compiled skills/one/SKILL.md", sync_skills(self.repository))
+        self.registry("two")
+        registry = (self.skills / "skills.md").read_bytes()
+        messages = sync_skills(self.repository)
+        self.assertIn("Removed skills/one", messages)
+        self.assertFalse((self.skills / "one").exists())
+        self.assertTrue((self.skills / "two" / "SKILL.md").is_file())
+        self.assertTrue(one.is_file())
+        self.assertEqual((self.skills / "skills.md").read_bytes(), registry)
+        check_skills(self.repository)
+
+    def test_empty_registry_removes_all_skill_folders(self):
+        self.registry("one")
+        self.fragment("one")
+        sync_skills(self.repository)
+        self.registry()
+        sync_skills(self.repository)
+        self.assertEqual(list(self.skills.iterdir()), [self.skills / "skills.md"])
+        check_skills(self.repository)
+
+    def test_sync_and_check_preserve_unchanged_files_across_months(self):
+        self.registry("one")
+        self.fragment("one")
+        sync_skills(self.repository)
+        path = self.skills / "one" / "SKILL.md"
+        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        before = self.snapshot()
+        self.calendar.today.return_value = date(2027, 1, 1)
+        self.assertEqual(sync_skills(self.repository), ["Unchanged skills/one/SKILL.md"])
+        with patch("cli.atlas._write_skill") as write, patch("cli.atlas.shutil.rmtree") as remove:
+            check_skills(self.repository)
+            write.assert_not_called()
+            remove.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_transitive_edits_update_only_dependent_versions(self):
+        self.registry("one", "two")
+        self.fragment("one", "+[shared](shared)")
+        self.fragment("two")
+        self.fragment("shared", "Original.")
+        sync_skills(self.repository)
+        independent = (self.skills / "two" / "SKILL.md").read_bytes()
+        self.fragment("shared", "Changed.")
+        with self.assertRaisesRegex(CompileError, "skills/one/SKILL.md: stale"):
+            check_skills(self.repository)
+        sync_skills(self.repository)
+        changed = (self.skills / "one" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn('  version: "2026.12.1"', changed)
+        self.assertIn("Changed.", changed)
+        self.assertEqual((self.skills / "two" / "SKILL.md").read_bytes(), independent)
+
+    def test_check_reports_all_mismatches_and_never_writes(self):
+        self.registry("one", "two")
+        self.fragment("one")
+        self.fragment("two")
+        sync_skills(self.repository)
+        self.fragment("one", "Changed.")
+        (self.skills / "two" / "SKILL.md").unlink()
+        extra = self.skills / "unlisted"
+        extra.mkdir()
+        (extra / "asset.txt").write_text("Remove entire folder on sync.")
+        before = self.snapshot()
+        with patch("cli.atlas._write_skill") as write, patch("cli.atlas.shutil.rmtree") as remove:
+            with self.assertRaises(CompileError) as caught:
+                check_skills(self.repository)
+            write.assert_not_called()
+            remove.assert_not_called()
+        for expected in ("skills/one/SKILL.md: stale", "skills/two/SKILL.md: missing", "skills/unlisted: unlisted", "atlas.py sync"):
+            self.assertIn(expected, str(caught.exception))
+        self.assertEqual(self.snapshot(), before)
+        sync_skills(self.repository)
+        check_skills(self.repository)
+        self.assertFalse(extra.exists())
+
+    def test_invalid_source_prevents_all_writes_and_cleanup(self):
+        self.registry("one", "two")
+        self.fragment("one")
+        self.fragment("two")
+        sync_skills(self.repository)
+        self.fragment("one", "Changed.")
+        self.fragment("two", "+[missing](missing)")
+        (self.skills / "obsolete").mkdir()
+        before = self.snapshot()
+        with self.assertRaisesRegex(CompileError, "missing.md"):
+            sync_skills(self.repository)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue((self.skills / "obsolete").is_dir())
+
+    def test_missing_sources_are_reported_together(self):
+        self.registry("missing-one", "missing-two")
+        for operation in (check_skills, sync_skills):
+            with self.subTest(operation=operation.__name__), self.assertRaises(CompileError) as caught:
+                operation(self.repository)
+            self.assertIn("missing-one.md", str(caught.exception))
+            self.assertIn("missing-two.md", str(caught.exception))
+
+    def test_registry_rejects_invalid_entries_and_duplicates(self):
+        path = self.registry()
+        for entry in ("Uppercase", "one.md", "../outside", "nested/one", "a--b", "x" * 65, "", "one\n- one"):
+            with self.subTest(entry=entry):
+                path.write_text(f"# SKILLS\n\n- {entry}\n", encoding="utf-8")
+                with self.assertRaisesRegex(CompileError, "skills.md:"):
+                    sync_skills(self.repository)
+        for malformed in ("* one", "+ one", "1. one", "-one", "- one\nunexpected text"):
+            with self.subTest(malformed=malformed):
+                path.write_text(f"# SKILLS\n\n{malformed}\n", encoding="utf-8")
+                with self.assertRaisesRegex(CompileError, "skills.md:"):
+                    sync_skills(self.repository)
+
+    def test_missing_or_invalid_registry_is_not_treated_as_an_empty_list(self):
+        obsolete = self.skills / "obsolete"
+        obsolete.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            sync_skills(self.repository)
+        for text in ("", "# WRONG\n\n- one\n"):
+            (self.skills / "skills.md").write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(CompileError, "must start with # SKILLS"):
+                sync_skills(self.repository)
+        self.assertTrue(obsolete.is_dir())
+
+    def test_invalid_or_missing_calver_is_rejected_and_repaired(self):
+        self.registry("one")
+        self.fragment("one")
+        sync_skills(self.repository)
+        path = self.skills / "one" / "SKILL.md"
+        original = path.read_text(encoding="utf-8")
+        for replacement in ('  version: "invalid"\n', '  version: "2026.13.0"\n', ""):
+            with self.subTest(replacement=replacement):
+                path.write_text(original.replace('  version: "2026.12.0"\n', replacement), encoding="utf-8")
+                with self.assertRaisesRegex(CompileError, "invalid version"):
+                    check_skills(self.repository)
+                sync_skills(self.repository)
+                check_skills(self.repository)
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_valid_existing_version_and_crlf_do_not_become_stale(self):
+        self.registry("one")
+        self.fragment("one")
+        sync_skills(self.repository)
+        path = self.skills / "one" / "SKILL.md"
+        content = path.read_bytes().replace(b"2026.12.0", b"2025.01.12").replace(b"\n", b"\r\n")
+        path.write_bytes(content)
+        before = self.snapshot()
+        check_skills(self.repository)
+        sync_skills(self.repository)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unexpected_root_file_is_reported_without_deleting_it(self):
+        self.registry()
+        path = self.skills / "SKILL.md"
+        path.write_text("Misplaced skill.")
+        for operation in (check_skills, sync_skills):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(CompileError, "unexpected file"):
+                operation(self.repository)
+        self.assertEqual(path.read_text(), "Misplaced skill.")
+
+    def symlink(self, link, target, *, directory=True):
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except OSError as error:
+            if os.name != "nt" or not directory:
+                self.skipTest(f"Symlinks unavailable: {error}")
+            # Directory junctions exercise Windows reparse-point protection
+            # without requiring the symlink creation privilege.
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "New-Item -ItemType Junction -Path $env:ATLAS_TEST_LINK -Target $env:ATLAS_TEST_TARGET -ErrorAction Stop | Out-Null"],
+                env={**os.environ, "ATLAS_TEST_LINK": str(link), "ATLAS_TEST_TARGET": str(target)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_symlinked_unlisted_directory_cannot_delete_external_content(self):
+        self.registry()
+        external = self.repository.parent / "external"
+        external.mkdir()
+        sentinel = external / "sentinel"
+        sentinel.write_text("Keep.")
+        self.symlink(self.skills / "obsolete", external)
+        for operation in (check_skills, sync_skills):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(CompileError, "links and junctions"):
+                operation(self.repository)
+        self.assertEqual(sentinel.read_text(), "Keep.")
+
+    def test_nested_link_is_rejected_before_removing_obsolete_folder(self):
+        self.registry()
+        obsolete = self.skills / "obsolete"
+        obsolete.mkdir()
+        self.symlink(obsolete / "linked", self.repository / "fragments")
+        with self.assertRaisesRegex(CompileError, "links and junctions"):
+            sync_skills(self.repository)
+        self.assertTrue(obsolete.is_dir())
+
+    def test_symlinked_skills_root_is_rejected(self):
+        self.skills.rmdir()
+        self.symlink(self.skills, self.repository / "fragments")
+        with self.assertRaisesRegex(CompileError, "links and junctions"):
+            sync_skills(self.repository)
+
+    def test_cli_sync_and_check_work_from_another_directory(self):
+        cli = self.repository / "cli" / "atlas.py"
+        cli.parent.mkdir()
+        shutil.copyfile(REPOSITORY / "cli" / "atlas.py", cli)
+        self.registry("one")
+        self.fragment("one")
+
+        def run(command):
+            return subprocess.run([sys.executable, "-B", str(cli), command], cwd=self.repository.parent, capture_output=True, text=True)
+
+        failure = run("check")
+        self.assertEqual(failure.returncode, 1)
+        self.assertIn("missing generated skill", failure.stderr)
+        self.assertNotIn("Traceback", failure.stderr)
+        success = run("sync")
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertIn("Compiled skills/one/SKILL.md", success.stdout)
+        before = self.snapshot()
+        success = run("check")
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertIn("Verified generated skills", success.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

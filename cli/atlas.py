@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import tempfile
 
 
@@ -18,6 +20,8 @@ INCLUDE = re.compile(r"^ {0,3}\+\[[^\]\n]*\]\(([^)\n]+)\)[ \t]*$")
 HEADING = re.compile(r"^( {0,3})(#{1,6})(?:[ \t]+|$)")
 FENCE = re.compile(r"^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$")
 METADATA = re.compile(r"([^/\s]+)/([^\s]+)\s+—\s+(.+)")
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+SKILL_VERSION = re.compile(r"([0-9]{4}\.(?:0[1-9]|1[0-2]))\.(0|[1-9][0-9]*)")
 
 
 class CompileError(ValueError):
@@ -233,21 +237,22 @@ def _without_skill_version(content: str) -> tuple[str, str | None]:
 
 def _next_skill_version(previous: str | None) -> str:
     period = date.today().strftime("%Y.%m")
-    match = re.fullmatch(r"([0-9]{4}\.(?:0[1-9]|1[0-2]))\.(0|[1-9][0-9]*)", previous or "")
+    match = SKILL_VERSION.fullmatch(previous or "")
     patch_number = int(match[2]) + 1 if match and match[1] == period else 0
     return f"{period}.{patch_number}"
 
 
-def _compile_skill(
+def _prepare_skill(
     repository: Path,
     fragment: str,
-) -> tuple[Path, bool]:
+) -> tuple[Path, str | None]:
+    """Prepare output without writing; None means the existing skill is current."""
     repository = repository.resolve()
     compiler = _Compiler(repository)
     root = compiler.load(fragment)
     metadata = compiler.fragments[root].metadata
     name = root.stem
-    if len(name) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+    if len(name) > 64 or not SKILL_NAME.fullmatch(name):
         raise CompileError("Skill name must be 1–64 lowercase letters/digits with single separating hyphens")
     description = metadata.get("description", "")
     description = " ".join(description.split())
@@ -279,11 +284,15 @@ def _compile_skill(
         previous_version = None
     else:
         comparable, previous_version = _without_skill_version(existing)
-        if comparable == content:
-            return destination, False
+        if comparable == content and SKILL_VERSION.fullmatch(previous_version or ""):
+            return destination, None
     version = _next_skill_version(previous_version)
     frontmatter.insert(version_index, f"  version: {json.dumps(version)}")
     content = "\n".join(frontmatter + ["---", "", body])
+    return destination, content
+
+
+def _write_skill(destination: Path, content: str) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
@@ -297,7 +306,13 @@ def _compile_skill(
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return destination, True
+
+
+def _compile_skill(repository: Path, fragment: str) -> tuple[Path, bool]:
+    destination, content = _prepare_skill(repository, fragment)
+    if content is not None:
+        _write_skill(destination, content)
+    return destination, content is not None
 
 
 def compile_skill(repository: Path, fragment: str) -> Path:
@@ -305,17 +320,122 @@ def compile_skill(repository: Path, fragment: str) -> Path:
     return _compile_skill(repository, fragment)[0]
 
 
+def _read_registry(repository: Path) -> list[str]:
+    path = repository / "skills" / "skills.md"
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    if not lines or lines[0].strip() != "# SKILLS":
+        raise CompileError("skills/skills.md must start with # SKILLS")
+    names: list[str] = []
+    for number, line in enumerate(lines[1:], 2):
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("- "):
+            name = text[2:]
+            if len(name) > 64 or not SKILL_NAME.fullmatch(name):
+                raise CompileError(f"skills/skills.md:{number}: expected '- fragment-name'")
+            if name in names:
+                raise CompileError(f"skills/skills.md:{number}: duplicate fragment {name!r}")
+            names.append(name)
+        elif names or re.match(r"[-+*`~]|[0-9]+[.)]", text):
+            raise CompileError(f"skills/skills.md:{number}: expected '- fragment-name'")
+        # Introductory prose is allowed before the list; an empty list is valid.
+    return names
+
+
+def _validate_skills_tree(repository: Path) -> Path:
+    """Reject links and Windows junctions before reading, writing, or deleting."""
+    directory = repository / "skills"
+
+    def validate(path: Path) -> None:
+        attributes = path.lstat()
+        if stat.S_ISLNK(attributes.st_mode) or getattr(attributes, "st_file_attributes", 0) & 0x400:
+            raise CompileError(f"{path}: links and junctions are not allowed in skills/")
+        if not path.resolve().is_relative_to(directory):
+            raise CompileError(f"{path}: generated path is outside skills/")
+
+    validate(directory)
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, directories, files in os.walk(directory, followlinks=False, onerror=fail):
+        for name in directories + files:
+            validate(Path(parent) / name)
+    return directory
+
+
+def _registry_plan(repository: Path) -> tuple[list[tuple[Path, str | None]], list[Path], list[str]]:
+    directory = _validate_skills_tree(repository)
+    names = _read_registry(repository)
+    outputs: list[tuple[Path, str | None]] = []
+    errors: list[str] = []
+    for name in names:
+        try:
+            outputs.append(_prepare_skill(repository, name))
+        except (CompileError, OSError, UnicodeError) as error:
+            errors.append(f"skills/{name}/SKILL.md: {error}")
+    removed: list[Path] = []
+    for path in sorted(directory.iterdir()):
+        if path.is_dir():
+            if path.name not in names:
+                removed.append(path)
+        elif path.name != "skills.md":
+            errors.append(f"{path.relative_to(repository).as_posix()}: unexpected file in skills/")
+    return outputs, removed, errors
+
+
+def sync_skills(repository: Path) -> list[str]:
+    """Compile the registry, then remove unlisted generated directories."""
+    repository = repository.resolve()
+    outputs, removed, errors = _registry_plan(repository)
+    if errors:
+        raise CompileError("\n".join(errors))
+    messages: list[str] = []
+    for path, content in outputs:
+        if content is not None:
+            _write_skill(path, content)
+        messages.append(f"{'Compiled' if content is not None else 'Unchanged'} {path.relative_to(repository).as_posix()}")
+    for path in removed:
+        # Recheck containment immediately before recursive deletion.
+        _validate_skills_tree(repository)
+        shutil.rmtree(path)
+        messages.append(f"Removed {path.relative_to(repository).as_posix()}")
+    return messages
+
+
+def check_skills(repository: Path) -> None:
+    """Verify sources and registry membership without changing any files."""
+    repository = repository.resolve()
+    outputs, removed, errors = _registry_plan(repository)
+    for path, content in outputs:
+        if content is not None:
+            reason = "stale content or invalid version" if path.exists() else "missing generated skill"
+            errors.append(f"{path.relative_to(repository).as_posix()}: {reason}")
+    errors.extend(f"{path.relative_to(repository).as_posix()}: unlisted skill directory" for path in removed)
+    if errors:
+        raise CompileError("\n".join(errors) + "\nRun 'python cli/atlas.py sync' and commit generated changes on your delta branch.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     compile_parser = commands.add_parser("compile", help="Compile a fragment into skills/<name>/SKILL.md")
     compile_parser.add_argument("fragment", help="Fragment name or relative .md path under fragments/")
+    commands.add_parser("sync", help="Compile skills/skills.md and remove unlisted generated directories")
+    commands.add_parser("check", help="Verify generated skills against skills/skills.md without writing")
     arguments = parser.parse_args()
     try:
-        destination, changed = _compile_skill(
-            Path(__file__).resolve().parent.parent,
-            arguments.fragment,
-        )
+        repository = Path(__file__).resolve().parent.parent
+        if arguments.command == "sync":
+            for message in sync_skills(repository):
+                print(message)
+            return
+        if arguments.command == "check":
+            check_skills(repository)
+            print("Verified generated skills against skills/skills.md and source fragments")
+            return
+        destination, changed = _compile_skill(repository, arguments.fragment)
     except (CompileError, OSError, UnicodeError) as error:
         parser.exit(1, f"atlas: error: {error}\n")
     print(f"{'Compiled' if changed else 'Unchanged'} {destination}")
