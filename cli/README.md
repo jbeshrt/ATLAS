@@ -63,6 +63,20 @@ Missing files, circular imports, paths outside `fragments/`, invalid metadata, a
 
 ## Tests
 
+Run the suite from the repository root:
+
 ```sh
 python -B -m unittest discover -s cli/tests -p "test_*.py" -v
 ```
+
+Tests are grouped by responsibility:
+
+| File | Coverage |
+| --- | --- |
+| `test_fragments.py` | Shared import, heading, code-example, and error behavior, run for both skills and manifests |
+| `test_skills.py` | Skill metadata, validation, versioning, and output persistence |
+| `test_manifest.py` | Optional manifest metadata, import location, and plain `AGENTS.md` output |
+| `test_sync_and_check.py` | Registry parsing, generation, cleanup, freshness checks, and failures across both outputs |
+| `test_cli.py` | Command parsing, exit codes, messages, and execution from another directory |
+
+`helpers.py` provides disposable repositories and source fixtures. The shared fragment cases run once through skill compilation and once through manifest compilation.

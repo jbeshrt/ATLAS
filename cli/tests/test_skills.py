@@ -1,42 +1,18 @@
-"""Behavioral tests for fragment compilation; all output stays in temp directories."""
+"""Skill frontmatter, validation, CalVer, and output persistence."""
 
 import json
 from datetime import date
 import os
-from pathlib import Path
 import shutil
-import subprocess
-import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from cli.atlas import CompileError, compile_skill
+from cli.tests import helpers
+from cli.tests.helpers import REPOSITORY
 
 
-REPOSITORY = Path(__file__).resolve().parents[2]
-
-
-class CompilerTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.repository = Path(self.temporary.name)
-        (self.repository / "fragments").mkdir()
-        calendar = patch("cli.atlas.date")
-        self.calendar = calendar.start()
-        self.addCleanup(calendar.stop)
-        self.calendar.today.return_value = date(2026, 12, 11)
-
-    def fragment(self, name, content, *, description="Compile a test workflow."):
-        if description is not None:
-            title, _, body = content.partition("\n")
-            content = f"{title}\nfixture/v1 — {description}\n\n{body}"
-        path = self.repository / "fragments" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        return path
-
+class SkillCompilationTests(helpers.RepositoryTestCase):
     def compile(self, root="root"):
         return compile_skill(self.repository, root).read_text(encoding="utf-8")
 
@@ -48,45 +24,6 @@ class CompilerTests(unittest.TestCase):
     def version(result):
         line = next(line for line in result.splitlines() if line.startswith("  version: "))
         return json.loads(line.removeprefix("  version: "))
-
-    def test_recursive_imports_resolve_relative_paths_and_optional_extension(self):
-        self.fragment("root.md", "# Root\n+[one](nested/one)\n")
-        self.fragment("nested/one.md", "# One\n## Details\n+[two](../two.md)\n")
-        self.fragment("two.md", "# Two\nBody.\n")
-        self.assertEqual(self.body(self.compile()), "# Root\n\n## One\n### Details\n\n### Two\nBody.\n")
-
-    def test_shared_fragment_is_promoted_after_its_importers(self):
-        self.fragment("root.md", "# Root\n+[a](a)\n+[b](b)\nClosing text.\n")
-        self.fragment("a.md", "# A\n+[n](n)\n")
-        self.fragment("b.md", "# B\n+[n](n.md)\n")
-        self.fragment("n.md", "# N\n+[leaf](leaf)\n")
-        self.fragment("leaf.md", "# Leaf\n")
-        self.assertEqual(
-            self.body(self.compile()),
-            "# Root\n\n## A\n\n## B\n\nClosing text.\n\n## N\n\n### Leaf\n",
-        )
-
-    def test_shared_fragment_stays_below_nearest_common_container(self):
-        self.fragment("root.md", "# Root\n+[section](section)\n")
-        self.fragment("section.md", "# Section\n+[a](a)\n+[b](b)\n")
-        self.fragment("a.md", "# A\n+[n](n)\n")
-        self.fragment("b.md", "# B\n+[n](n)\n")
-        self.fragment("n.md", "# N\n")
-        self.assertEqual(self.body(self.compile()), "# Root\n\n## Section\n\n### A\n\n### B\n\n### N\n")
-
-    def test_promoted_importers_precede_their_shared_dependencies(self):
-        self.fragment("root.md", "# Root\n+[a](a)\n+[b](b)\n")
-        self.fragment("a.md", "# A\n+[n](n)\n+[x](x)\n")
-        self.fragment("b.md", "# B\n+[x](x)\n")
-        self.fragment("x.md", "# X\n+[n](n)\n")
-        self.fragment("n.md", "# N\n")
-        self.assertEqual(self.body(self.compile()), "# Root\n\n## A\n\n## B\n\n## X\n\n## N\n")
-
-    def test_explicit_parent_slot_wins_and_repeated_imports_are_omitted(self):
-        self.fragment("root.md", "# Root\n+[n](n)\nBefore A.\n+[a](a)\n+[again](./n.md)\nAfter A.\n")
-        self.fragment("a.md", "# A\n+[n](n)\n")
-        self.fragment("n.md", "# N\n")
-        self.assertEqual(self.body(self.compile()), "# Root\n\n## N\n\nBefore A.\n\n## A\n\nAfter A.\n")
 
     def test_metadata_and_title_cleanup_apply_to_root_and_imports(self):
         self.fragment("root.md", '# Root: Extra\n\nauthor/v1.2 — Use "quoted" workflows\nacross two lines.\n\nRoot body.\n+[child](child)\n', description=None)
@@ -115,45 +52,6 @@ class CompilerTests(unittest.TestCase):
                 with self.assertRaisesRegex(CompileError, "metadata paragraph"):
                     self.compile()
                 self.assertFalse((self.repository / "skills").exists())
-
-    def test_blank_lines_separate_adjacent_imports_without_accumulating(self):
-        self.fragment("root.md", "# Root\nText.\n+[a](a)\n+[b](b)\n+[duplicate](a.md)\n\nTail.\n")
-        self.fragment("a.md", "# A\nBody A.\n")
-        self.fragment("b.md", "# B\nBody B.\n")
-        body = self.body(self.compile())
-        self.assertEqual(body, "# Root\nText.\n\n## A\nBody A.\n\n## B\nBody B.\n\nTail.\n")
-
-    def test_fenced_and_indented_examples_and_ordinary_links_are_preserved(self):
-        examples = (
-            '[ordinary](missing.md)\n'
-            '~~~markdown\n# Keep: verbatim\n+[example](missing)\n\n\n~~~\n'
-            '````markdown\n```\n+[example](missing)\n# Still code\n````\n'
-            '- ```markdown\n  +[example](missing)\n  ```\n'
-            '    +[indented](missing)\n    # Indented heading\n'
-            'Inline +[example](missing) stays.\n'
-        )
-        self.fragment("root.md", "# Root\n+[child](child)\n")
-        self.fragment("child.md", "# Child\n" + examples)
-        self.assertEqual(self.body(self.compile()), "# Root\n\n## Child\n" + examples)
-
-    def test_failures_preserve_existing_output_and_report_source_chains(self):
-        self.fragment("root.md", "# Root\n+[a](a)\n")
-        a = self.fragment("a.md", "# A\nOriginal body.\n")
-        destination = compile_skill(self.repository, "root")
-        original = destination.read_bytes()
-        for broken, message in (
-            ("# A\n+[missing](missing)\n", "root.md -> a.md -> missing.md"),
-            ("# A\n+[cycle](root)\n", "root.md -> a.md -> root.md"),
-            ("# A\n+[outside](../outside)\n", "outside fragments/"),
-            ("# A\n###### Too deep\n", "a.md:2: heading depth exceeds six"),
-        ):
-            with self.subTest(message=message):
-                a.write_text(broken, encoding="utf-8")
-                with self.assertRaises(CompileError) as caught:
-                    self.compile()
-                self.assertIn(message, str(caught.exception))
-                self.assertEqual(destination.read_bytes(), original)
-        self.assertEqual(list(destination.parent.iterdir()), [destination])
 
     def test_invalid_names_and_descriptions_do_not_create_output(self):
         for name in ("Uppercase", "a--b", "-start", "end-", "a" * 65, "name_with_underscore"):
@@ -209,26 +107,6 @@ class CompilerTests(unittest.TestCase):
                 self.assertNotIn(">", description)
         self.assertEqual(before, {path: path.read_bytes() for path in before})
 
-    def test_cli_works_from_another_directory_and_reports_errors_without_traceback(self):
-        cli = self.repository / "cli" / "atlas.py"
-        cli.parent.mkdir()
-        shutil.copyfile(REPOSITORY / "cli" / "atlas.py", cli)
-        self.fragment("root.md", "# Root\n\nowner/v1 — Run the test workflow.\n\nBody.\n", description=None)
-        result = subprocess.run([sys.executable, str(cli), "compile", "root"], cwd=cli.parent, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("Compiled "))
-        destination = self.repository / "skills" / "root" / "SKILL.md"
-        self.assertTrue(destination.is_file())
-        before = destination.stat().st_mtime_ns
-        repeated = subprocess.run([sys.executable, str(cli), "compile", "root"], cwd=cli.parent, capture_output=True, text=True)
-        self.assertEqual(repeated.returncode, 0, repeated.stderr)
-        self.assertTrue(repeated.stdout.startswith("Unchanged "))
-        self.assertEqual(destination.stat().st_mtime_ns, before)
-        failure = subprocess.run([sys.executable, str(cli), "compile", "missing"], cwd=cli.parent, capture_output=True, text=True)
-        self.assertEqual(failure.returncode, 1)
-        self.assertIn("missing.md", failure.stderr)
-        self.assertNotIn("Traceback", failure.stderr)
-
     def test_trailing_root_tags_are_deduplicated_and_removed_from_description(self):
         self.fragment("root.md", "# Root\nBody.\n", description="Use the workflow. #git #github #git #version-control")
         result = self.compile()
@@ -265,21 +143,6 @@ class CompilerTests(unittest.TestCase):
         self.assertIn('description: "Write `type[scope]: description` messages."\n', result)
         self.assertIn("Format: `<type>[scope]: <description>`.", self.body(result))
         self.assertEqual(source.read_bytes(), original)
-
-    def test_cli_rejects_removed_metadata_overrides(self):
-        cli = self.repository / "cli" / "atlas.py"
-        cli.parent.mkdir()
-        shutil.copyfile(REPOSITORY / "cli" / "atlas.py", cli)
-        self.fragment("root.md", "# Root\nBody.\n")
-        for flag in ("--name", "--description"):
-            with self.subTest(flag=flag):
-                result = subprocess.run(
-                    [sys.executable, str(cli), "compile", "root", flag, "override"],
-                    cwd=cli.parent, capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("unrecognized arguments", result.stderr)
-        self.assertFalse((self.repository / "skills").exists())
 
     def test_unchanged_build_preserves_bytes_and_timestamp_across_months(self):
         self.fragment("root.md", "# Root\nBody.\n")

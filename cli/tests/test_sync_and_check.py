@@ -1,54 +1,24 @@
-"""Registry synchronization and read-only verification in disposable repositories."""
+"""Registry membership and synchronization/verification of both generated outputs."""
 
 from datetime import date
 import os
-from pathlib import Path
-import shutil
 import subprocess
-import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from cli.atlas import CompileError, check_skills, sync_skills
+from cli.atlas import CompileError, check_skills, compile_manifest, sync_skills
+from cli.tests import helpers
 
 
-REPOSITORY = Path(__file__).resolve().parents[2]
-
-
-class RegistryTests(unittest.TestCase):
+class SyncAndCheckTests(helpers.RepositoryTestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.repository = Path(temporary.name) / "repo"
-        self.skills = self.repository / "skills"
-        self.skills.mkdir(parents=True)
-        (self.repository / "fragments").mkdir()
-        calendar = patch("cli.atlas.date")
-        self.calendar = calendar.start()
-        self.addCleanup(calendar.stop)
-        self.calendar.today.return_value = date(2026, 12, 11)
-
-    def registry(self, *names):
-        path = self.skills / "skills.md"
-        path.write_text("# SKILLS\n\nIntroductory prose.\n\n" + "".join(f"- {name}\n" for name in names), encoding="utf-8")
-        return path
-
-    def fragment(self, name, body="Body."):
-        path = self.repository / "fragments" / f"{name}.md"
-        path.write_text(f"# {name}\n\nowner/v1 — Compile a test skill.\n\n{body}\n", encoding="utf-8")
-        return path
-
-    def snapshot(self):
-        return {
-            path.relative_to(self.repository).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
-            for path in self.repository.rglob("*") if path.is_file()
-        }
+        super().setUp()
+        self.skills.mkdir()
 
     def test_sync_adds_and_removes_skills_but_keeps_registry_and_fragments(self):
         self.registry("one")
-        one = self.fragment("one")
-        self.fragment("two")
+        one = self.write_fragment("one")
+        self.write_fragment("two")
         self.assertIn("Compiled skills/one/SKILL.md", sync_skills(self.repository))
         self.registry("two")
         registry = (self.skills / "skills.md").read_bytes()
@@ -62,7 +32,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_empty_registry_removes_all_skill_folders(self):
         self.registry("one")
-        self.fragment("one")
+        self.write_fragment("one")
         sync_skills(self.repository)
         self.registry()
         sync_skills(self.repository)
@@ -71,7 +41,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_sync_and_check_preserve_unchanged_files_across_months(self):
         self.registry("one")
-        self.fragment("one")
+        self.write_fragment("one")
         sync_skills(self.repository)
         path = self.skills / "one" / "SKILL.md"
         os.utime(path, ns=(1_000_000_000, 1_000_000_000))
@@ -86,12 +56,12 @@ class RegistryTests(unittest.TestCase):
 
     def test_transitive_edits_update_only_dependent_versions(self):
         self.registry("one", "two")
-        self.fragment("one", "+[shared](shared)")
-        self.fragment("two")
-        self.fragment("shared", "Original.")
+        self.write_fragment("one", "+[shared](shared)")
+        self.write_fragment("two")
+        self.write_fragment("shared", "Original.")
         sync_skills(self.repository)
         independent = (self.skills / "two" / "SKILL.md").read_bytes()
-        self.fragment("shared", "Changed.")
+        self.write_fragment("shared", "Changed.")
         with self.assertRaisesRegex(CompileError, "skills/one/SKILL.md: stale"):
             check_skills(self.repository)
         sync_skills(self.repository)
@@ -102,10 +72,10 @@ class RegistryTests(unittest.TestCase):
 
     def test_check_reports_all_mismatches_and_never_writes(self):
         self.registry("one", "two")
-        self.fragment("one")
-        self.fragment("two")
+        self.write_fragment("one")
+        self.write_fragment("two")
         sync_skills(self.repository)
-        self.fragment("one", "Changed.")
+        self.write_fragment("one", "Changed.")
         (self.skills / "two" / "SKILL.md").unlink()
         extra = self.skills / "unlisted"
         extra.mkdir()
@@ -125,11 +95,11 @@ class RegistryTests(unittest.TestCase):
 
     def test_invalid_source_prevents_all_writes_and_cleanup(self):
         self.registry("one", "two")
-        self.fragment("one")
-        self.fragment("two")
+        self.write_fragment("one")
+        self.write_fragment("two")
         sync_skills(self.repository)
-        self.fragment("one", "Changed.")
-        self.fragment("two", "+[missing](missing)")
+        self.write_fragment("one", "Changed.")
+        self.write_fragment("two", "+[missing](missing)")
         (self.skills / "obsolete").mkdir()
         before = self.snapshot()
         with self.assertRaisesRegex(CompileError, "missing.md"):
@@ -171,7 +141,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_invalid_or_missing_calver_is_rejected_and_repaired(self):
         self.registry("one")
-        self.fragment("one")
+        self.write_fragment("one")
         sync_skills(self.repository)
         path = self.skills / "one" / "SKILL.md"
         original = path.read_text(encoding="utf-8")
@@ -186,7 +156,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_valid_existing_version_and_crlf_do_not_become_stale(self):
         self.registry("one")
-        self.fragment("one")
+        self.write_fragment("one")
         sync_skills(self.repository)
         path = self.skills / "one" / "SKILL.md"
         content = path.read_bytes().replace(b"2026.12.0", b"2025.01.12").replace(b"\n", b"\r\n")
@@ -204,22 +174,6 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(operation=operation.__name__), self.assertRaisesRegex(CompileError, "unexpected file"):
                 operation(self.repository)
         self.assertEqual(path.read_text(), "Misplaced skill.")
-
-    def symlink(self, link, target, *, directory=True):
-        try:
-            link.symlink_to(target, target_is_directory=directory)
-        except OSError as error:
-            if os.name != "nt" or not directory:
-                self.skipTest(f"Symlinks unavailable: {error}")
-            # Directory junctions exercise Windows reparse-point protection
-            # without requiring the symlink creation privilege.
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 "New-Item -ItemType Junction -Path $env:ATLAS_TEST_LINK -Target $env:ATLAS_TEST_TARGET -ErrorAction Stop | Out-Null"],
-                env={**os.environ, "ATLAS_TEST_LINK": str(link), "ATLAS_TEST_TARGET": str(target)},
-                capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_symlinked_unlisted_directory_cannot_delete_external_content(self):
         self.registry()
@@ -248,28 +202,111 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "links and junctions"):
             sync_skills(self.repository)
 
-    def test_cli_sync_and_check_work_from_another_directory(self):
-        cli = self.repository / "cli" / "atlas.py"
-        cli.parent.mkdir()
-        shutil.copyfile(REPOSITORY / "cli" / "atlas.py", cli)
-        self.registry("one")
-        self.fragment("one")
+    def symlink(self, link, target, *, directory=True):
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except OSError as error:
+            if os.name != "nt" or not directory:
+                self.skipTest(f"Symlinks unavailable: {error}")
+            # Directory junctions exercise Windows reparse-point protection
+            # without requiring the symlink creation privilege.
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "New-Item -ItemType Junction -Path $env:ATLAS_TEST_LINK -Target $env:ATLAS_TEST_TARGET -ErrorAction Stop | Out-Null"],
+                env={**os.environ, "ATLAS_TEST_LINK": str(link), "ATLAS_TEST_TARGET": str(target)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
-        def run(command):
-            return subprocess.run([sys.executable, "-B", str(cli), command], cwd=self.repository.parent, capture_output=True, text=True)
-
-        failure = run("check")
-        self.assertEqual(failure.returncode, 1)
-        self.assertIn("missing generated skill", failure.stderr)
-        self.assertNotIn("Traceback", failure.stderr)
-        success = run("sync")
-        self.assertEqual(success.returncode, 0, success.stderr)
-        self.assertIn("Compiled skills/one/SKILL.md", success.stdout)
+    def test_absent_manifest_skips_generation_and_preserves_existing_agents(self):
+        self.registry()
+        self.assertIsNone(compile_manifest(self.repository))
+        sync_skills(self.repository)
+        check_skills(self.repository)
+        self.assertFalse(self.output.exists())
+        self.output.write_text("Handwritten instructions.\n", encoding="utf-8")
         before = self.snapshot()
-        success = run("check")
-        self.assertEqual(success.returncode, 0, success.stderr)
-        self.assertIn("Verified generated skills", success.stdout)
+        self.assertIsNone(compile_manifest(self.repository))
+        sync_skills(self.repository)
+        check_skills(self.repository)
         self.assertEqual(self.snapshot(), before)
+
+    def test_check_reports_missing_or_stale_agents_without_writing(self):
+        self.registry()
+        self.write_manifest("+[one](one)\n")
+        self.write_fragment("one")
+        before = self.snapshot()
+        with self.assertRaisesRegex(CompileError, "AGENTS.md: missing generated instructions"):
+            check_skills(self.repository)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("Compiled AGENTS.md", sync_skills(self.repository))
+        self.write_fragment("one", "Changed instructions.\n")
+        before = self.snapshot()
+        with self.assertRaisesRegex(CompileError, "AGENTS.md: stale generated instructions"):
+            check_skills(self.repository)
+        self.assertEqual(self.snapshot(), before)
+        sync_skills(self.repository)
+        check_skills(self.repository)
+        self.assertIn("Changed instructions.", self.output.read_text(encoding="utf-8"))
+
+    def test_manifest_body_edits_are_detected(self):
+        self.registry()
+        self.write_manifest()
+        sync_skills(self.repository)
+        self.write_manifest("New instructions.\n")
+        with self.assertRaisesRegex(CompileError, "AGENTS.md: stale"):
+            check_skills(self.repository)
+        sync_skills(self.repository)
+        self.assertIn("New instructions.", self.output.read_text(encoding="utf-8"))
+
+    def test_unchanged_output_preserves_timestamp_and_crlf(self):
+        self.registry()
+        self.write_manifest()
+        compile_manifest(self.repository)
+        self.output.write_bytes(self.output.read_bytes().replace(b"\n", b"\r\n"))
+        os.utime(self.output, ns=(1_000_000_000, 1_000_000_000))
+        before = self.snapshot()
+        self.assertEqual(compile_manifest(self.repository), self.output)
+        self.assertIn("Unchanged AGENTS.md", sync_skills(self.repository))
+        check_skills(self.repository)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_invalid_manifest_preserves_all_outputs_and_prevents_cleanup(self):
+        self.registry()
+        self.write_manifest()
+        self.write_fragment("one")
+        (self.skills / "skills.md").write_text("# SKILLS\n\n- one\n", encoding="utf-8")
+        sync_skills(self.repository)
+        self.write_fragment("one", "A pending skill update.\n")
+        obsolete = self.skills / "obsolete"
+        obsolete.mkdir()
+        for body, message in (
+            ("+[missing](missing)\n", "manifest.md -> missing.md"),
+            ("+[outside](../README.md)\n", "outside fragments/"),
+            ("+[absolute](" + self.output.as_posix() + ")\n", "relative fragment path"),
+            ("+[deep](deep)\n", "heading depth exceeds six"),
+            ("+[cycle](cycle)\n", "Circular fragment import"),
+        ):
+            with self.subTest(message=message):
+                self.write_fragment("deep", "###### Too deep\n")
+                self.write_fragment("cycle", "+[cycle](cycle)\n")
+                self.write_manifest(body)
+                before = self.snapshot()
+                with self.assertRaisesRegex(CompileError, message):
+                    sync_skills(self.repository)
+                self.assertEqual(self.snapshot(), before)
+                self.assertTrue(obsolete.is_dir())
+
+    def test_invalid_skill_prevents_agents_update(self):
+        self.registry()
+        self.write_manifest()
+        sync_skills(self.repository)
+        original = self.output.read_bytes()
+        self.write_manifest("Pending update.\n")
+        (self.skills / "skills.md").write_text("# SKILLS\n\n- missing\n", encoding="utf-8")
+        with self.assertRaisesRegex(CompileError, "missing.md"):
+            sync_skills(self.repository)
+        self.assertEqual(self.output.read_bytes(), original)
 
 
 if __name__ == "__main__":
