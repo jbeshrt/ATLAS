@@ -98,8 +98,11 @@ Use an optional body to explain motivation, relevant context, or implementation 
 - Move: relocate code or resources
 - Rename: change names or identifiers
 - Replace: substitute an existing implementation
+- Revert: undo the changes of a specific earlier commit
 - Restore: bring back previous functionality
 - Standardize: make inconsistent code follow one convention
+
+Use `Revert` (e.g. `Revert "<original commit subject>"`) to undo one specific earlier commit. Use `Restore` when bringing back functionality without directly undoing a single commit.
 
 #### Intermediate Commit Examples
 
@@ -109,6 +112,7 @@ Use an optional body to explain motivation, relevant context, or implementation 
 - Standardize error handling across API routes
 - Improve database query performance for user search
 - Remove deprecated configuration options
+- Revert "Improve database query performance for user search"
 - Restore previous API response format
 
 ### Commit Conventions
