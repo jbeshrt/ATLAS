@@ -309,5 +309,31 @@ class SyncAndCheckTests(helpers.RepositoryTestCase):
         self.assertEqual(self.output.read_bytes(), original)
 
 
+    def test_layer_junction_is_rejected_by_sync_and_direct_compile(self):
+        self.registry()
+        external = self.repository.parent / "external-layer"
+        external.mkdir()
+        manifest = external / "manifest.md"
+        manifest.write_text("# External instructions\n", encoding="utf-8")
+        layers = self.repository / "layers"
+        layers.mkdir()
+        self.symlink(layers / "linked", external)
+        for operation in (sync_skills, check_skills):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(CompileError, "links and junctions"):
+                operation(self.repository)
+        with self.assertRaisesRegex(CompileError, "links and junctions"):
+            compile_manifest(self.repository, "layers/linked/manifest.md")
+        self.assertFalse((external / "AGENTS.md").exists())
+
+    def test_layer_output_junction_blocks_sync(self):
+        self.registry()
+        layer = self.repository / "layers" / "scope"
+        layer.mkdir(parents=True)
+        (layer / "manifest.md").write_text("# Scope\n", encoding="utf-8")
+        self.symlink(layer / "AGENTS.md", self.fragments)
+        with self.assertRaisesRegex(CompileError, "links and junctions"):
+            sync_skills(self.repository)
+
+
 if __name__ == "__main__":
     unittest.main()

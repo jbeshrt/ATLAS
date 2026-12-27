@@ -85,5 +85,25 @@ class CommandLineTests(helpers.RepositoryTestCase):
         self.assertEqual(self.run_cli("check").returncode, 0)
 
 
+    def test_layer_manifest_commands_from_another_directory(self):
+        self.registry()
+        manifest = self.repository / "layers" / "1-req" / "1-scope" / "manifest.md"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("# Scope\n\n+[one](one)\n", encoding="utf-8")
+        self.write_fragment("one")
+        relative = manifest.relative_to(self.repository).as_posix()
+        for target in (relative, str(manifest)):
+            result = self.run_cli("compile", target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(manifest.with_name("AGENTS.md").exists())
+        self.assertEqual(self.run_cli("check").returncode, 0)
+        manifest.write_text("# Revised Scope\n", encoding="utf-8")
+        self.assertIn("layers/1-req/1-scope/AGENTS.md: stale", self.run_cli("check").stderr)
+        result = self.run_cli("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Compiled layers/1-req/1-scope/AGENTS.md", result.stdout)
+        self.assertEqual(self.run_cli("check").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

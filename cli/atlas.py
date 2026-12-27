@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile ATLAS Markdown fragments into skills and root AGENTS.md (Python 3.10+)."""
+"""Compile ATLAS Markdown fragments into skills and root/layer AGENTS.md (Python 3.10+)."""
 
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ class _Compiler:
         self.root = (repository / "fragments").resolve()
         self.fragments: dict[Path, Fragment] = {}
         self.chains: dict[Path, tuple[Path, ...]] = {}
+        self.manifest: Path | None = None
 
     def _label(self, path: Path) -> str:
         if path.is_relative_to(self.root):
@@ -122,7 +123,7 @@ class _Compiler:
                 parts.append(Line(text, number))
             elif include := INCLUDE.fullmatch(text):
                 try:
-                    directory = self.root if path == self.repository / "manifest.md" else path.parent
+                    directory = self.root if path == self.manifest else path.parent
                     target = self._resolve(include[1].strip(), directory, chain)
                 except CompileError as error:
                     raise CompileError(f"{self._label(path)}:{number}: {error}") from error
@@ -132,9 +133,10 @@ class _Compiler:
                 parts.append(Line(text, number, len(heading[2]) if heading else 0))
         return Fragment(parts, metadata)
 
-    def load(self, target: str | None) -> Path:
-        """Load a fragment graph, or the root manifest when target is None."""
-        root = self.repository / "manifest.md" if target is None else self._resolve(target, self.root, ())
+    def load(self, target: str | None, *, manifest: Path | None = None) -> Path:
+        """Load a fragment graph, or a repository manifest when target is None."""
+        self.manifest = (manifest or self.repository / "manifest.md") if target is None else None
+        root = self.manifest if target is None else self._resolve(target, self.root, ())
 
         def visit(path: Path, chain: tuple[Path, ...]) -> None:
             if path in chain:
@@ -325,27 +327,67 @@ def compile_skill(repository: Path, fragment: str) -> Path:
     return _compile_skill(repository, fragment)[0]
 
 
-def _prepare_manifest(repository: Path) -> tuple[Path, str | None] | None:
-    manifest = repository / "manifest.md"
-    if not manifest.exists() and not manifest.is_symlink():
+def _manifest_path(repository: Path, manifest: str | Path) -> Path:
+    path = repository / manifest
+    # Check lexical containment and every ancestor before resolving links.
+    if path.name != "manifest.md" or not path.is_relative_to(repository):
+        raise CompileError("Expected root manifest.md or a manifest.md under layers/")
+    relative = path.relative_to(repository)
+    if len(relative.parts) > 1 and relative.parts[0] != "layers":
+        raise CompileError("Expected root manifest.md or a manifest.md under layers/")
+    if ".." in relative.parts:
+        raise CompileError("Manifest path must stay inside the repository")
+    for component in (path, *path.parents):
+        if component == repository:
+            break
+        try:
+            attributes = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(attributes.st_mode) or getattr(attributes, "st_file_attributes", 0) & 0x400:
+            raise CompileError(f"{component}: links and junctions are not allowed for manifests")
+    return path
+
+
+def _discover_manifests(repository: Path) -> list[Path]:
+    manifests = [repository / "manifest.md"]
+    layers = repository / "layers"
+    _manifest_path(repository, layers / "manifest.md")
+    if layers.exists():
+        def fail(error: OSError) -> None:
+            raise error
+
+        for parent, directories, files in os.walk(layers, followlinks=False, onerror=fail):
+            for name in directories:
+                _manifest_path(repository, Path(parent) / name / "manifest.md")
+            if "manifest.md" in files:
+                manifests.append(Path(parent) / "manifest.md")
+    return sorted(manifests)
+
+
+def _prepare_manifest(
+    repository: Path, manifest: str | Path = "manifest.md",
+) -> tuple[Path, str | None] | None:
+    manifest = _manifest_path(repository, manifest)
+    if not manifest.exists():
         return None
     compiler = _Compiler(repository)
-    content = compiler.render(compiler.load(None))
-    destination = repository / "AGENTS.md"
+    content = compiler.render(compiler.load(None, manifest=manifest))
+    destination = manifest.with_name("AGENTS.md")
     try:
         attributes = destination.lstat()
     except FileNotFoundError:
         return destination, content
     if stat.S_ISLNK(attributes.st_mode) or getattr(attributes, "st_file_attributes", 0) & 0x400:
-        raise CompileError("AGENTS.md: links and junctions are not allowed for generated output")
+        raise CompileError(f"{destination}: links and junctions are not allowed for generated output")
     if destination.read_text(encoding="utf-8-sig") == content:
         return destination, None
     return destination, content
 
 
-def compile_manifest(repository: Path) -> Path | None:
-    """Compile an optional root manifest into plain Markdown instructions."""
-    output = _prepare_manifest(repository.resolve())
+def compile_manifest(repository: Path, manifest: str | Path = "manifest.md") -> Path | None:
+    """Compile an optional root or layer manifest into sibling instructions."""
+    output = _prepare_manifest(repository.resolve(), manifest)
     if output is None:
         return None
     destination, content = output
@@ -417,16 +459,23 @@ def _generation_plan(repository: Path) -> tuple[list[tuple[Path, str | None]], l
         elif path.name != "skills.md":
             errors.append(f"{path.relative_to(repository).as_posix()}: unexpected file in skills/")
     try:
-        manifest_output = _prepare_manifest(repository)
-        if manifest_output is not None:
-            outputs.append(manifest_output)
+        manifests = _discover_manifests(repository)
     except (CompileError, OSError, UnicodeError) as error:
-        errors.append(f"AGENTS.md: {error}")
+        errors.append(f"Manifest discovery: {error}")
+        manifests = []
+    for manifest in manifests:
+        try:
+            manifest_output = _prepare_manifest(repository, manifest)
+            if manifest_output is not None:
+                outputs.append(manifest_output)
+        except (CompileError, OSError, UnicodeError) as error:
+            label = manifest.with_name("AGENTS.md").relative_to(repository).as_posix()
+            errors.append(f"{label}: {error}")
     return outputs, removed, errors
 
 
 def sync_skills(repository: Path) -> list[str]:
-    """Compile the registry and optional root manifest, then remove unlisted skills."""
+    """Compile the registry and optional root/layer manifests, then remove unlisted skills."""
     repository = repository.resolve()
     outputs, removed, errors = _generation_plan(repository)
     if errors:
@@ -445,7 +494,7 @@ def sync_skills(repository: Path) -> list[str]:
 
 
 def check_skills(repository: Path) -> None:
-    """Verify skills and optional root instructions without changing any files."""
+    """Verify skills and optional root/layer instructions without changing any files."""
     repository = repository.resolve()
     outputs, removed, errors = _generation_plan(repository)
     for path, content in outputs:
@@ -463,10 +512,10 @@ def check_skills(repository: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    compile_parser = commands.add_parser("compile", help="Compile a skill or root manifest.md")
-    compile_parser.add_argument("fragment", help="Fragment name/path under fragments/, or manifest.md for root AGENTS.md")
-    commands.add_parser("sync", help="Compile registered skills and optional root AGENTS.md; remove unlisted skills")
-    commands.add_parser("check", help="Verify generated skills and optional root AGENTS.md without writing")
+    compile_parser = commands.add_parser("compile", help="Compile a skill or root/layer manifest.md")
+    compile_parser.add_argument("fragment", help="Fragment name/path under fragments/, or root/layer manifest.md for sibling AGENTS.md")
+    commands.add_parser("sync", help="Compile registered skills and optional root/layer AGENTS.md; remove unlisted skills")
+    commands.add_parser("check", help="Verify generated skills and optional root/layer AGENTS.md without writing")
     arguments = parser.parse_args()
     try:
         repository = Path(__file__).resolve().parent.parent
@@ -476,12 +525,12 @@ def main() -> None:
             return
         if arguments.command == "check":
             check_skills(repository)
-            print("Verified generated skills and optional root AGENTS.md against their sources")
+            print("Verified generated skills and optional root/layer AGENTS.md against their sources")
             return
-        if arguments.fragment == "manifest.md":
-            output = _prepare_manifest(repository)
+        if Path(arguments.fragment).name == "manifest.md":
+            output = _prepare_manifest(repository, arguments.fragment)
             if output is None:
-                print("Skipped manifest.md (not found)")
+                print(f"Skipped {arguments.fragment} (not found)")
             else:
                 destination, content = output
                 if content is not None:
