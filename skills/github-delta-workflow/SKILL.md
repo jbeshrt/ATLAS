@@ -3,7 +3,7 @@ name: "github-delta-workflow"
 description: "Uses isolated delta branches and intermediate commits, then squash merges into main after confirmation and cleans up the branches. Does not rely on Intents, Pull Requests, or GitHub Issues. Use when planning, creating, reviewing, or managing Git changes in a repository."
 metadata:
   author: "jbeshrt"
-  version: "2026.12.3"
+  version: "2026.12.4"
   tags: "git github version-control"
 ---
 
@@ -68,7 +68,7 @@ Each commit must represent one logical, coherent change that is easy to understa
 
 ### Commit Message Format
 
-Each commit must use a type that reflects the primary purpose of the change. Use a concise scope to identify the affected component, module, or area when useful; omit it when unnecessary or when changes are project-wide. Use lowercase for the type and scope, and write a concise, imperative description.
+Each commit must use a type that reflects the primary purpose of the change. Use a concise scope to identify the affected component, module, or area when useful; omit it when unnecessary or when changes are project-wide. Use lowercase for the type and scope, and write a concise, imperative description. Before writing a message, check the last 10 commits (`git log -10`) and match their tone and scope names.
 
 ```text
 <type>[optional scope]: <description>
