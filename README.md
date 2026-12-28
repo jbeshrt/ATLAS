@@ -7,11 +7,11 @@ ATLAS is a layered software-development methodology designed for vibe coding. Ea
 
 ### 1. REQ — Requirements
 
-REQ defines what the software must do and leaves implementation details open. It gives technical and nontechnical stakeholders a readable specification that is precise enough to guide architecture. Requirements are written as step-by-step user stories with acceptance criteria, including alternative and edge-case flows. Each requirement is stored under requirements/ with a stable identifier to maintain traceability throughout development.
+REQ defines what the software must do while leaving implementation decisions open. It gives technical and nontechnical stakeholders a readable specification that is precise enough to guide architecture. Requirements are written as step-by-step user stories with alternative and edge-case flows. They are documented in structured Markdown under requirements/, with unique file names to maintain traceability across subsequent layers.
 
-### 2. DATA — Data Schema
+### 2. DATA — Data Model
 
-DATA defines the system's database schema and stateful domain models based on REQ. It specifies fields, types, relationships, constraints, and states, along with supported operations, their ownership, state transitions, and effects on related models, ensuring consistent behavior across the system. Database schemas, along with all defined operations, are stored under data/, while domain models and their behavior are documented alongside them.
+DATA defines the system's logical data model and stateful behavior based on REQ. It specifies entities, fields, types, relationships, constraints, invariants, supported operations, ownership, state transitions, and effects on related entities, ensuring consistent behavior across the system. Each entity is documented in a structured Markdown artifact under data/, with generated diagrams supporting visual inspection and human validation.
 
 ### 3. ARCH — Architecture
 
